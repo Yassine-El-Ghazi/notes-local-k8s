@@ -1,0 +1,93 @@
+name: Notes App CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: notes-web-app
+  KIND_CLUSTER_NAME: homelab
+  K8S_NAMESPACE: notes-prod
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Syntax checks
+        run: npm run lint:syntax
+
+      - name: Run tests
+        run: npm test
+
+  deploy-local:
+    if: github.ref == 'refs/heads/main'
+    needs: build-and-test
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Verify local tooling
+        run: |
+          docker --version
+          kind version
+          kubectl version --client
+          kubectl config use-context kind-${KIND_CLUSTER_NAME}
+
+      - name: Build local production image
+        run: docker build -t ${APP_NAME}:latest .
+
+      - name: Load image into kind
+        run: kind load docker-image ${APP_NAME}:latest --name ${KIND_CLUSTER_NAME}
+
+      - name: Create or update Kubernetes secrets
+        shell: bash
+        run: |
+          kubectl create namespace ${K8S_NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n ${K8S_NAMESPACE} create secret generic mongo-root-secret \
+            --from-literal=username='${{ secrets.MONGO_ROOT_USERNAME }}' \
+            --from-literal=password='${{ secrets.MONGO_ROOT_PASSWORD }}' \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n ${K8S_NAMESPACE} create secret generic notes-app-db-user-secret \
+            --from-literal=username='${{ secrets.MONGO_APP_USERNAME }}' \
+            --from-literal=password='${{ secrets.MONGO_APP_PASSWORD }}' \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n ${K8S_NAMESPACE} create secret generic notes-app-secret \
+            --from-literal=mongodb-uri="mongodb://${{ secrets.MONGO_APP_USERNAME }}:${{ secrets.MONGO_APP_PASSWORD }}@mongo.${K8S_NAMESPACE}.svc.cluster.local:27017/notesdb?authSource=notesdb" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy to local Kubernetes
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/mongo-init-configmap.yaml
+          kubectl apply -f k8s/mongodb.yaml
+          kubectl rollout status deployment/mongo -n ${K8S_NAMESPACE} --timeout=180s
+          kubectl apply -f k8s/app.yaml
+          kubectl rollout status deployment/notes-api -n ${K8S_NAMESPACE} --timeout=180s
+
+      - name: Verify deployment
+        run: |
+          kubectl get all -n ${K8S_NAMESPACE}
+          kubectl get svc notes-api -n ${K8S_NAMESPACE}
+          curl --fail http://127.0.0.1:8080/health

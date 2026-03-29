@@ -1,0 +1,20 @@
+{
+  "name": "notes-local-k8s",
+  "version": "1.0.0",
+  "description": "Secure-ish notes API with MongoDB, Docker, GitHub Actions, and local Kubernetes deployment via kind",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "NODE_ENV=development node src/server.js",
+    "test": "node --test",
+    "lint:syntax": "node -c src/server.js && node -c src/app.js && node -c src/config.js && node -c src/validation.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "mongodb": "^6.16.0"
+  }
+}
